@@ -60,32 +60,13 @@ export default async function handler(req, res) {
     const payData = await payRes.json();
 
     if (payData.code === 0 && payData.response.status === 'paid') {
-      // 3. 🔥 [자동 결제 세팅] 1달 뒤 자동 결제 스케줄을 포트원에 즉시 예약 등록
+      // 3. 다음 달 자동결제 예약은 여기서 하지 않는다.
+      // 🔧 [버그수정] 예전엔 여기서도 1달 뒤 결제를 예약하고, 이 결제가 'paid'가 되면 웹훅(api/webhook.js)도
+      // 똑같이 1달 뒤 결제를 예약해서 같은 날 결제가 두 번 잡힐 수 있었다(→ 다음 달 7,800원 이중 결제,
+      // 그 두 결제가 다시 각각 예약을 거는 식으로 불어남). 이제 예약은 웹훅 한 곳에서만 하고,
+      // 웹훅도 이미 잡힌 예약이 있으면 새로 걸지 않는다.
       const nextDate = new Date();
-      nextDate.setMonth(nextDate.getMonth() + 1); // 정확히 1달 뒤
-      const scheduleAt = Math.floor(nextDate.getTime() / 1000); // 초 단위 Unix Timestamp
-      const nextMerchantUid = `bizmap_auto_${Date.now()}`;
-
-      await fetch('https://api.iamport.kr/subscribe/payments/schedule', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${accessToken}`
-        },
-        body: JSON.stringify({
-          customer_uid: customer_uid,
-          schedules: [
-            {
-              merchant_uid: nextMerchantUid,
-              schedule_at: scheduleAt,
-              amount: PLAN_AMOUNT,
-              name: PLAN_NAME,
-              buyer_email: buyer_email,
-              buyer_name: buyer_name
-            }
-          ]
-        })
-      });
+      nextDate.setMonth(nextDate.getMonth() + 1);
 
       return res.status(200).json({
         success: true,
