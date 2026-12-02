@@ -83,7 +83,22 @@ PURE_SYSTEM_NOISE = {
     # 선정 결과 및 합격자 발표
     "선정결과", "선정안내", "최종선정", "선정기업", "선정자", "합격자", "심사결과", "결과공고", "결과발표", "합격자발표",
     # 기관 자체 인력/직원 채용 공고 제외
-    "채용공고", "직원채용", "임시직", "기간제", "공무직", "인턴채용", "단기근로"
+    "채용공고", "직원채용", "임시직", "기간제", "공무직", "인턴채용", "단기근로",
+    # 게시글 이전/다음 링크 문구 (아래 MENU_LABEL_NOISE에서 "이전"/"다음"을 완화했으므로 따로 둔다)
+    "이전글", "다음글"
+}
+
+# 🔧 [버그수정] 위 목록은 "제목 안에 이 단어가 들어 있으면" 공고가 아니라고 버렸는데, 짧은 메뉴 이름
+#    ("기업지원", "자금지원", "이전", "전체" 등)까지 그렇게 처리해서 진짜 공고가 소리 없이 버려지고 있었다.
+#    예: "2026년 창업기업 지원사업"(→기업지원), "정책자금 지원"(→자금지원), "기술이전 사업화"(→이전).
+#    (2026-12-02 확인: 지난 2주 수집 공고 735건 중 "기업지원"이 들어간 제목이 0건 — 전부 버려지고 있었다)
+#    아래 단어들은 제목이 그 단어 수준으로 짧을 때(=메뉴/버튼 글자일 때)만 버리고, 긴 공고 제목 안에 있으면 통과시킨다.
+#    "마감", "종료"는 닫힌 공고 표시라서 지금처럼 들어 있으면 버린다.
+MENU_LABEL_NOISE = {
+    "자세히보기", "홈으로", "저작권", "이메일", "정보공개", "부서별", "FAQ", "자주묻는질문",
+    "이전", "다음", "목록", "검색", "다운로드", "전체", "TOP", "수출판로지원", "기업지원", "자금지원",
+    "일자리지원", "기타지원", "모집중", "타온라인", "상세보기", "진행중", "준비중", "접수중",
+    "지원사업안내", "전체목록", "주요사업",
 }
 
 # ==========================================
@@ -867,12 +882,15 @@ def is_valid_real_notice(title):
 
     clean_t = title.replace(" ", "")
     for noise in PURE_SYSTEM_NOISE:
-        if noise.replace(" ", "") in clean_t:
+        n = noise.replace(" ", "")
+        if n in clean_t:
+            if noise in MENU_LABEL_NOISE and len(clean_t) > len(n) + 6:
+                continue  # 긴 공고 제목 안에 메뉴 단어가 우연히 들어 있는 경우 → 진짜 공고
             return False
             
     bad_keywords = [
         "바로가기", "알림신청", "유관기관", "기업마당지원", "분야별지원", "지역별지원", "일정별지원",
-        "로그인", "회원가입", "마이페이지", "사이트맵", "개인정보", "조직도", "연혁",
+        "로그인", "회원가입", "마이페이지", "사이트맵", "개인정보처리방침", "조직도", "연혁",
         "선정결과", "선정안내", "최종선정", "합격자발표", "심사결과", "결과발표", "결과공고", "선정기업",
         "채용공고", "직원채용", "임시직", "기간제", "공무직", "인턴채용", "단기근로",
         # 🆕 기업이 아니라 '기관/업체'를 뽑는 공고(주관기관·수행기관 모집, 평가위원, 위탁운영사 등)
@@ -1551,24 +1569,39 @@ def collect_gjbizinfo_api(user_buckets, sent_history, pending_logs):
         "Referer": "https://www.gjbizinfo.or.kr/online.do?pageId=www48",
     }
     try:
-        res = requests.post(api, data=payload, headers=headers, timeout=10, verify=SSL_VERIFY)
+        try:
+            res = requests.post(api, data=payload, headers=headers, timeout=10, verify=SSL_VERIFY)
+        except requests.exceptions.SSLError:
+            # 🔧 이 사이트는 서버가 중간 인증서를 빠뜨려 보내서 매일 CERTIFICATE_VERIFY_FAILED가 났다
+            #    (2026-10월~12월 매일 발생). 로그인·개인정보 없이 공개 공고 목록만 읽는 호출이라,
+            #    이 사이트에 한해서만 인증서 검증 없이 한 번 더 시도한다.
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            res = requests.post(api, data=payload, headers=headers, timeout=10, verify=False)
         items = res.json().get("dataArr", {}).get("getOnlineList", [])
         if not items:
+            print("  ✅ [전남광주통합] 공고 목록 비어 있음")
             return
 
-        newest = items[0]
-        title = clean_duplicate_text(str(newest.get("ONLINE_NAME", "")).strip())
-        sn = newest.get("ONLINE_SN")
-        detail = f"https://www.gjbizinfo.or.kr/onlineView.do?pageId=www48&online_sn={sn}"
+        # 🔧 예전엔 맨 위 1건만 확인해서, 하루에 여러 건이 올라오면 나머지를 놓쳤다. 다른 게시판처럼 최대 N건 확인.
+        new_count = 0
+        for item in items[:MAX_ITEMS_PER_BOARD]:
+            title = clean_duplicate_text(str(item.get("ONLINE_NAME", "")).strip())
+            sn = item.get("ONLINE_SN")
+            detail = f"https://www.gjbizinfo.or.kr/onlineView.do?pageId=www48&online_sn={sn}"
 
-        if not is_valid_real_notice(title):
-            return
+            if not is_valid_real_notice(title):
+                continue
+            if title in sent_history or (detail and not is_generic_url(detail) and detail in sent_history):
+                continue
+            if is_expired_notice(title):
+                continue
 
-        if title in sent_history or (detail and not is_generic_url(detail) and detail in sent_history):
-            print(f"  ✅ [전남광주통합] 변동 없음 (이미 발송 완료)")
-        else:
             print(f"  📢 [전남광주통합 신규 공고 발견!] {title}")
             add_notice_to_user_buckets(title, "전남광주통합 기업지원시스템", "전남", "지원사업정보", detail, user_buckets, sent_history, pending_logs)
+            new_count += 1
+
+        if new_count == 0:
+            print(f"  ✅ [전남광주통합] 변동 없음 (이미 발송 완료)")
     except Exception as e:
         print(f"  ⚠️ [전남광주통합] API 오류: {e}")
 
