@@ -30,28 +30,33 @@ export default async function handler(req, res) {
     return res.status(403).json({ ok: false, message: '허용되지 않은 주소입니다.' });
   }
 
-  try {
-    const upstream = await fetch(target.toString(), {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'ko-KR,ko;q=0.9',
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(20000),
-    });
-    const html = await upstream.text();
-    return res.status(200).json({
-      ok: true,
-      status: upstream.status,
-      region: process.env.VERCEL_REGION || '',
-      html,
-    });
-  } catch (err) {
-    return res.status(502).json({
-      ok: false,
-      region: process.env.VERCEL_REGION || '',
-      message: '대상 사이트 요청 실패: ' + (err && err.message ? err.message : String(err)),
-    });
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'ko-KR,ko;q=0.9',
+  };
+  // https로 연결이 안 되면 같은 주소의 http로 한 번 더 시도한다(일부 기관 사이트는 http만 열려 있음).
+  const attempts = [target.toString(), target.toString().replace(/^https:/, 'http:')];
+  const errors = [];
+  for (const url of attempts) {
+    try {
+      const upstream = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+      const html = await upstream.text();
+      return res.status(200).json({
+        ok: true,
+        status: upstream.status,
+        region: process.env.VERCEL_REGION || '',
+        via: url.startsWith('http:') ? 'http' : 'https',
+        html,
+      });
+    } catch (err) {
+      const cause = err && err.cause ? (err.cause.code || err.cause.name || err.cause.message || '') : '';
+      errors.push(`${url.startsWith('http:') ? 'http' : 'https'}: ${err && err.message ? err.message : String(err)}${cause ? ' (' + cause + ')' : ''}`);
+    }
   }
+  return res.status(502).json({
+    ok: false,
+    region: process.env.VERCEL_REGION || '',
+    message: '대상 사이트 요청 실패: ' + errors.join(' / '),
+  });
 }
