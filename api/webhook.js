@@ -80,10 +80,27 @@ export default async function handler(req, res) {
       nextDate.setMonth(nextDate.getMonth() + 1);
       const scheduleAtSeconds = Math.floor(nextDate.getTime() / 1000);
 
+      // 🔧 [버그수정] 이미 예약된 다음 결제가 있으면 새로 예약하지 않는다(이중 결제 방지).
+      //    웹훅이 재발송되거나, 예전 코드처럼 다른 곳에서도 예약을 건 경우에 같은 달 결제가 두 번 잡히는 걸 막는다.
+      let alreadyScheduled = false;
+      try {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const toSec = nowSec + 45 * 24 * 60 * 60;
+        const listRes = await fetch(
+          `https://api.iamport.kr/subscribe/payments/schedule/customers/${encodeURIComponent(customerUid)}?from=${nowSec}&to=${toSec}&schedule-status=scheduled`,
+          { headers: { 'Authorization': `Bearer ${accessToken}` } }
+        );
+        const listData = await listRes.json();
+        const list = (listData && listData.response && listData.response.list) || [];
+        alreadyScheduled = list.length > 0;
+      } catch (e) {
+        console.warn('예약 조회 실패(예약은 그대로 진행):', e && e.message);
+      }
+
       const nextMerchantUid = `bizmap_auto_${Date.now()}`;
 
-      // 포트원에 다음 달 3,900원 결제 스케줄 재등록
-      const scheduleRes = await fetch('https://api.iamport.kr/subscribe/payments/schedule', {
+      // 포트원에 다음 달 3,900원 결제 스케줄 재등록 (이미 잡혀 있으면 건너뜀)
+      if (!alreadyScheduled) await fetch('https://api.iamport.kr/subscribe/payments/schedule', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
