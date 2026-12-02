@@ -11,7 +11,7 @@ import uuid
 import requests
 import pandas as pd
 import urllib3
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from curl_cffi import requests as cffi_requests
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
@@ -60,6 +60,13 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 # SSL 인증서 검증을 끌지 여부. 기본은 켜짐(안전)이고, 특정 사이트가 인증서 문제로
 # 막힐 때만 명시적으로 SSL_VERIFY=false 로 지정해서 예외적으로 끄도록 한다.
 SSL_VERIFY = os.environ.get("SSL_VERIFY", "true").strip().lower() != "false"
+
+# 🇰🇷 해외 IP를 차단하는 사이트는 Vercel 서울 리전의 중계 함수(api/kr-fetch.js)를 거쳐 받는다.
+#    GitHub Actions 러너(미국)로는 접속 자체가 끊기는 사이트들(2026-10월~ 매일 Timeout).
+#    KR_FETCH_SECRET이 비어 있으면 중계를 쓰지 않고 예전 방식대로만 시도한다.
+KR_FETCH_URL = os.environ.get("KR_FETCH_URL", "https://notice.bizmap.co.kr/api/kr-fetch").strip()
+KR_FETCH_SECRET = os.environ.get("KR_FETCH_SECRET", "").strip()
+KR_RELAY_HOSTS = ["www.jbtp.or.kr", "www.jepa.kr"]
 
 EXCEL_FILE = "crawling_targets_template.xlsx"
 DEV_ALERT_FILE = "dev_alert_history.json"
@@ -659,6 +666,33 @@ def send_integrated_kakao_alimtalk(to_phone, user_name, matched_notices, user_re
 # ==========================================
 # 4. 크롤링 및 파싱 엔진
 # ==========================================
+
+def kr_relay_page_url(target_url):
+    """중계로 받을 실제 주소. 전남일자리(jepa.kr) 목록은 화면이 뜬 뒤 /bbs/bbs_ajax/ 로 따로 불러오므로 그 주소를 쓴다."""
+    if "jepa.kr/bbs/?" in target_url and "bbs_ajax" not in target_url:
+        return target_url.replace("jepa.kr/bbs/?", "jepa.kr/bbs/bbs_ajax/?", 1)
+    return target_url
+
+def fetch_via_kr_relay(target_url):
+    """해외 차단 사이트를 한국 중계 함수로 받아 HTML을 돌려준다. 대상이 아니거나 실패하면 None."""
+    try:
+        host = urlparse(target_url).hostname or ""
+    except Exception:
+        return None
+    if host not in KR_RELAY_HOSTS or not KR_FETCH_SECRET:
+        return None
+    page_url = kr_relay_page_url(target_url)
+    try:
+        r = requests.get(KR_FETCH_URL, params={"url": page_url},
+                         headers={"x-kr-fetch-secret": KR_FETCH_SECRET}, timeout=40)
+        data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if r.status_code == 200 and data.get("ok") and data.get("status") == 200 and data.get("html"):
+            print(f"  🇰🇷 한국 중계로 수신 (리전 {data.get('region') or '?'})")
+            return data["html"]
+        print(f"  ⚠️ 한국 중계 실패: HTTP {r.status_code} / 대상 {data.get('status')} / {str(data.get('message', ''))[:80]} (리전 {data.get('region') or '?'})")
+    except Exception as e:
+        print(f"  ⚠️ 한국 중계 호출 오류: {str(e)[:120]}")
+    return None
 
 def fetch_cffi_with_retry(target_url, max_retries=2):
     for attempt in range(1, max_retries + 1):
@@ -1721,8 +1755,16 @@ def main():
 
         try:
             items = []
+            pw_html = None
 
-            if any(dyn_org in org_name for dyn_org in DYNAMIC_ORGS):
+            relay_html = fetch_via_kr_relay(target_url)
+            if relay_html:
+                pw_html = relay_html
+                items = extract_titles_and_links_smart(BeautifulSoup(relay_html, "html.parser"), org_name, kr_relay_page_url(target_url))
+
+            if items:
+                pass
+            elif any(dyn_org in org_name for dyn_org in DYNAMIC_ORGS):
                 pw_html = fetch_with_playwright(target_url, org_name)
                 if pw_html:
                     pw_soup = BeautifulSoup(pw_html, "html.parser")
