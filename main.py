@@ -89,6 +89,7 @@ PURE_SYSTEM_NOISE = {
     "지원사업안내", "전체목록", "주요사업", "카카오톡알림",
     # 선정 결과 및 합격자 발표
     "선정결과", "선정안내", "최종선정", "선정기업", "선정자", "합격자", "심사결과", "결과공고", "결과발표", "합격자발표",
+    "평가결과", "결과안내",
     # 기관 자체 인력/직원 채용 공고 제외
     "채용공고", "직원채용", "임시직", "기간제", "공무직", "인턴채용", "단기근로",
     # 게시글 이전/다음 링크 문구 (아래 MENU_LABEL_NOISE에서 "이전"/"다음"을 완화했으므로 따로 둔다)
@@ -1814,6 +1815,8 @@ def main():
             new_found = 0
             expired_skipped = 0
             for latest_title, notice_link in items:
+                # 게시판이 제목 앞에 붙이는 진행 상태 표시("모집중(2026-67호) ...")는 떼어 낸다(강원TP 등).
+                latest_title = re.sub(r'^\s*(모집중|접수중|진행중|공고중)\s*', '', latest_title).strip()
                 if not is_valid_real_notice(latest_title):
                     continue
                 if latest_title in sent_history or (not is_generic_url(notice_link) and notice_link in sent_history):
