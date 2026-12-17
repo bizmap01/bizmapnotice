@@ -469,8 +469,47 @@ FALLBACK_EXCLUDE_WORDS = ["수출", "해외", "뿌리", "바이어", "KOTRA", "�
 def _fallback_blocked(title):
     return any(w in title for w in FALLBACK_EXCLUDE_WORDS)
 
+def _has_latin_token(text, tokens):
+    """영문 약어(AI, SW, IT 등)는 단어 단위로만 찾는다("MAIN" 속 AI, "VISIT" 속 IT 오탐 방지)."""
+    return any(re.search(r'(?<![A-Za-z])' + re.escape(t) + r'(?![A-Za-z])', text) for t in tokens)
+
+# 🆕 제조/중소기업, IT 업종 유저용 키워드 (2026-12-17). 예전엔 이 업종은 "제목에 '제조'/'IT' 글자가 있거나,
+#    지역 한정 공고면 전부 통과"라서 전국 대표 사업("2027년 스마트공장 구축지원사업")은 놓치고,
+#    지역 공고는 업종과 무관하게 하루 10건 넘게 보내는 문제가 있었다.
+MFG_KEYWORDS = [
+    "제조", "스마트공장", "스마트제조", "공장", "공정", "자동화", "로봇", "뿌리", "소부장", "소재", "부품",
+    "장비", "설비", "생산", "품질", "시제품", "양산", "금형", "주조", "용접", "도금", "열처리",
+    "산업단지", "산단", "소공인", "기술개발", "기술지원", "기술사업화", "수출", "중소기업", "강소기업",
+]
+MFG_LATIN = ["R&D", "AX", "DX", "MES", "ERP", "ISO", "KC", "CE"]
+IT_KEYWORDS = [
+    "인공지능", "소프트웨어", "디지털", "데이터", "클라우드", "플랫폼", "메타버스", "블록체인", "빅데이터",
+    "사이버", "정보보호", "보안", "반도체", "팹리스", "콘텐츠", "게임", "앱", "핀테크", "딥테크", "로봇",
+    "스타트업", "창업", "벤처", "오픈이노베이션", "데모데이", "액셀러", "투자유치", "입주", "보육",
+]
+IT_LATIN = ["AI", "SW", "IT", "ICT", "IoT", "XR", "VR", "AR", "5G", "6G", "AX", "DX", "SaaS", "TIPS", "IR"]
+# 지역 한정 공고 중 제조/IT 기업 대상이 아닌 생활·소상공인 전용 공고 (지역 완화 규칙에서만 제외)
+NON_BIZ_LOCAL_WORDS = ["착한가격", "전통시장", "음식점", "점포", "소상공인", "자영업", "청년 어촌", "어촌정착",
+                       "직불제", "농업", "유기질비료", "농자재", "아동", "주택", "임대", "장학"]
+
 def is_category_matching(user_category, title, notice_category="", notice_region=""):
     clean_cat = (user_category or "소상공인").strip()
+
+    # 🆕 "전체 (제한 없음)": 업종을 따지지 않고 지역만 맞으면 보낸다.
+    if clean_cat in ["전체", "제한없음"]:
+        return True
+
+    # 🆕 제조/중소기업
+    if clean_cat in ["제조", "중소기업", "제조/중소기업"]:
+        if any(bad in title for bad in ["낙농", "축산", "어업", "서점"]):
+            return False
+        # 게시판 분류명(기업마당은 전부 "중소기업지원")은 보지 않고 제목만 본다.
+        if any(k in title for k in MFG_KEYWORDS) or _has_latin_token(title, MFG_LATIN):
+            return True
+        if notice_region not in ["전국", ""] and not any(w in title for w in NON_BIZ_LOCAL_WORDS) \
+                and any(k in title for k in ["참여기업", "수혜기업", "지원기업", "참가기업", "기업 모집", "기업모집", "지원사업"]):
+            return True
+        return False
     
     niche_excludes = [
         "전력산업", "CBAM", "탄소국경", "제약기업", "온디바이스", "원전", "낙농", "축산", "어업",
@@ -521,6 +560,15 @@ def is_category_matching(user_category, title, notice_category="", notice_region
             return True
         return False
 
+    # 🆕 IT/스타트업
+    if clean_cat in ["IT", "ICT", "IT/스타트업"]:
+        if any(k in title for k in IT_KEYWORDS) or _has_latin_token(title, IT_LATIN):
+            return True
+        if notice_region not in ["전국", ""] and not any(w in title for w in NON_BIZ_LOCAL_WORDS) \
+                and any(k in title for k in ["참여기업", "수혜기업", "지원기업", "참가기업", "기업 모집", "기업모집"]):
+            return True
+        return False
+
     if clean_cat in title or clean_cat in notice_category:
         return True
     if notice_region not in ["전국", ""]:
@@ -538,7 +586,7 @@ def is_category_matching(user_category, title, notice_category="", notice_region
 #    정식 명칭의 앞 두 글자 + 방향("충청북" 등)을 힌트에 추가하고, 아래 REGION_FULLNAME_ALIAS로 줄임말로 환산한다.
 REGION_KEYWORD_HINTS = ["서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기", "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주",
                         "충청북", "충청남", "전라북", "전라남", "경상북", "경상남"]
-CATEGORY_KEYWORD_HINTS = ["소상공인", "자영업", "창업", "제조", "IT", "스타트업"]
+CATEGORY_KEYWORD_HINTS = ["소상공인", "자영업", "창업", "제조", "IT", "스타트업", "전체"]
 
 def parse_user_keywords(raw_keywords):
     """유저의 keywords 필드를 (지역, 업종, 자유 키워드 리스트, 전화번호)로 분리한다.
