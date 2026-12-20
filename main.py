@@ -1358,16 +1358,35 @@ def kstartup_is_closed(item, today=None):
             pass
     return str(item.get("rcrt_prgs_yn") or "").strip().upper() == "N"
 
+def fetch_api_json_with_retry(url, label, timeout=20, waits=(5, 15)):
+    """공공데이터 API(K-Startup, 기업마당)를 호출해 JSON을 돌려준다. 실패하면 잠깐 쉬었다가 다시 시도한다.
+    🔧 2026-12-19(토): 두 API가 같은 날 일시적으로 응답하지 않아 그날 공고를 하나도 못 받았다
+    (다음 날 한꺼번에 들어옴). 일시적인 지연은 대부분 몇 초~십수 초 뒤 재시도로 해결된다."""
+    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
+    last_err = ""
+    for attempt in range(len(waits) + 1):
+        try:
+            res = requests.get(url, headers=headers, timeout=timeout)
+            if res.status_code == 200:
+                return res.json()
+            last_err = f"HTTP {res.status_code}"
+        except Exception as e:
+            last_err = (str(e).replace(DATA_GO_KEY, "***") if DATA_GO_KEY and len(DATA_GO_KEY) >= 8 else str(e))[:120]
+        if attempt < len(waits):
+            print(f"  ⏳ [{label} API] 응답 실패({last_err}) → {waits[attempt]}초 뒤 다시 시도 ({attempt + 2}/{len(waits) + 1})")
+            time.sleep(waits[attempt])
+    print(f"  ⚠️ [{label} API] {len(waits) + 1}번 시도 모두 실패: {last_err}")
+    return None
+
 def collect_kstartup_api(user_buckets, sent_history, pending_logs):
+    """반환값: 수집 성공 여부(API 또는 웹 백업 중 하나라도 실제로 공고 목록을 읽었으면 True)."""
     print("\n🌐 [공식 API] K-Startup 사업공고 수집 중 (최대 100건)...")
     url = f"https://apis.data.go.kr/B552735/kisedKstartupService01/getAnnouncementInformation01?serviceKey={DATA_GO_KEY}&page=1&perPage=100&returnType=json"
     api_success = False
 
     try:
-        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
-        res = requests.get(url, headers=headers, timeout=10)
-        if res.status_code == 200:
-            data = res.json()
+        data = fetch_api_json_with_retry(url, "K-Startup")
+        if data is not None:
             items = data.get('data', [])
             if not items and 'response' in data:
                 items = data.get('response', {}).get('body', {}).get('items', {}).get('item', [])
@@ -1401,17 +1420,23 @@ def collect_kstartup_api(user_buckets, sent_history, pending_logs):
             if new_count == 0:
                 print("  ✅ [K-Startup] 최신 공고 변동 없음 (이미 발송 완료)")
             api_success = True
-    except Exception:
-        print("  ⚠️ [K-Startup API 지연] -> 웹 직접 크롤링으로 전환합니다.")
+    except Exception as e:
+        print(f"  ⚠️ [K-Startup API 응답 해석 실패: {str(e)[:80]}]")
 
-    if not api_success:
-        try:
-            pw_html = fetch_with_playwright("https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do", "K-Startup")
-            if pw_html:
+    if api_success:
+        return True
+
+    print("  ↪️ [K-Startup] API 실패 → 웹 직접 크롤링으로 전환합니다.")
+    rows_seen = 0
+    try:
+        pw_html = fetch_with_playwright("https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do", "K-Startup")
+        if pw_html:
                 soup = BeautifulSoup(pw_html, "html.parser")
                 new_count = 0
                 for a_tag in soup.select("ul.notice_list li a, .pms-board-list td a, tbody tr td a, .tit a"):
                     t = clean_duplicate_text(a_tag.get_text(" ", strip=True))
+                    if len(t) >= 8:
+                        rows_seen += 1
                     href = a_tag.get("href", "")
                     link = urljoin("https://www.k-startup.go.kr", href) if href else "https://www.k-startup.go.kr"
 
@@ -1423,10 +1448,16 @@ def collect_kstartup_api(user_buckets, sent_history, pending_logs):
                     print(f"  📢 [K-Startup(웹백업) 신규 공고 발견!] {t}")
                     add_notice_to_user_buckets(t, "K-Startup", "전국", "창업지원", link, user_buckets, sent_history, pending_logs)
                     new_count += 1
-                if new_count == 0:
+                if new_count == 0 and rows_seen > 0:
                     print("  ✅ [K-Startup(웹백업)] 최신 공고 변동 없음")
-        except Exception as e:
-            print(f"  ❌ K-Startup 웹 백업 실패: {e}")
+    except Exception as e:
+        print(f"  ❌ K-Startup 웹 백업 실패: {e}")
+
+    if rows_seen == 0:
+        # 🔧 예전엔 웹 백업이 공고를 0건 읽고도 "변동 없음"이라고 찍어서, 실제로는 수집이 안 됐는데도 알 수 없었다.
+        print("  ❌ [K-Startup] 수집 실패: API와 웹 백업 모두 공고 목록을 읽지 못했습니다 (오늘 K-Startup 공고는 다음 실행에서 받습니다)")
+        return False
+    return True
 
 # 🆕 기업마당 API는 공고별 지역 필드를 주지 않아서 지금까지 notice_region을 무조건 "전국"으로 넘겼다.
 #    그러면 제목에 "[부산]"처럼 지역이 명시된 공고도 is_category_matching의 "지역 한정 공고면 '지원사업' 등
@@ -1447,15 +1478,14 @@ def bizinfo_notice_region(title):
     return tag if tag in _BIZINFO_PROVINCES else "전국"
 
 def collect_bizinfo_api(user_buckets, sent_history, pending_logs):
+    """반환값: 수집 성공 여부(API 또는 웹 백업 중 하나라도 실제로 공고 목록을 읽었으면 True)."""
     print("\n🌐 [기업마당] 지원사업 공고 전수 수집 시작 (API + 웹 3중 백업)...")
     url = f"https://apis.data.go.kr/1421000/bizinfo/pblancBsnsService?serviceKey={DATA_GO_KEY}&pageNo=1&numOfRows=100&dataType=json"
     api_success = False
 
     try:
-        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
-        res = requests.get(url, headers=headers, timeout=8)
-        if res.status_code == 200:
-            data = res.json()
+        data = fetch_api_json_with_retry(url, "기업마당")
+        if data is not None:
             items = data.get('jsonArray', [])
             if not items and 'response' in data:
                 items = data.get('response', {}).get('body', {}).get('items', {}).get('item', [])
@@ -1483,10 +1513,15 @@ def collect_bizinfo_api(user_buckets, sent_history, pending_logs):
             if new_count == 0:
                 print("  ✅ [기업마당 API] 최신 공고 변동 없음 (이미 발송 완료)")
             api_success = True
-    except Exception:
-        print("  ⚠️ [기업마당 API 지연/차단] -> 웹 직접 크롤링(전수 탐색)으로 전환합니다.")
+    except Exception as e:
+        print(f"  ⚠️ [기업마당 API 응답 해석 실패: {str(e)[:80]}]")
 
-    if not api_success:
+    if api_success:
+        return True
+
+    print("  ↪️ [기업마당] API 실패 → 웹 직접 크롤링(전수 탐색)으로 전환합니다.")
+    rows_seen = 0
+    if True:
         try:
             new_count = 0
             for page_no in range(1, 4):
@@ -1509,6 +1544,7 @@ def collect_bizinfo_api(user_buckets, sent_history, pending_logs):
                 rows = soup.select("table tbody tr, tbody tr, .table_style01 tr, .table_list tr, tr")
                 
                 valid_rows = [tr for tr in rows if tr.find("a")]
+                rows_seen += len(valid_rows)
                 print(f"  🔎 [기업마당 P.{page_no}] 공고 {len(valid_rows)}개 행 탐색 중...")
                 if not valid_rows:
                     break
@@ -1561,10 +1597,15 @@ def collect_bizinfo_api(user_buckets, sent_history, pending_logs):
                     print(f"  ℹ️ [기업마당 P.{page_no}] 이전 발송 이력 구간 도달 (탐색 완료)")
                     break
 
-            if new_count == 0:
+            if new_count == 0 and rows_seen > 0:
                 print("  ✅ [기업마당(웹백업)] 최신 공고 변동 없음 (이미 발송 완료)")
         except Exception as web_err:
             print(f"  ❌ 기업마당 백업 크롤링 에러: {web_err}")
+
+    if rows_seen == 0:
+        print("  ❌ [기업마당] 수집 실패: API와 웹 백업 모두 공고 목록을 읽지 못했습니다 (오늘 기업마당 공고는 다음 실행에서 받습니다)")
+        return False
+    return True
 
 def collect_jejutp_api(user_buckets, sent_history, pending_logs):
     print("\n🌐 [API] 제주테크노파크 사업공고 수집 중...")
@@ -1889,8 +1930,10 @@ def main():
             
         time.sleep(0.5)
 
-    collect_kstartup_api(user_buckets, sent_history, pending_logs)
-    collect_bizinfo_api(user_buckets, sent_history, pending_logs)
+    if not collect_kstartup_api(user_buckets, sent_history, pending_logs):
+        send_dev_warning("K-Startup", "공식 API + 웹 백업 모두 수집 실패", "https://www.k-startup.go.kr", dev_history)
+    if not collect_bizinfo_api(user_buckets, sent_history, pending_logs):
+        send_dev_warning("기업마당", "공식 API + 웹 백업 모두 수집 실패", "https://www.bizinfo.go.kr", dev_history)
     collect_jejutp_api(user_buckets, sent_history, pending_logs)
     collect_gjbizinfo_api(user_buckets, sent_history, pending_logs)
 
