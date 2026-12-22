@@ -544,6 +544,9 @@ def is_category_matching(user_category, title, notice_category="", notice_region
         rnd_excludes = ["R&D", "연구개발", "기술개발", "특허출원", "성능평가", "인프라구축", "선도연구", "과제 기획"]
         if any(bad in title for bad in rnd_excludes):
             return False
+        # 🆕 수출기업 대상 사업(수출바우처 등)은 제목에 소상공인/소공인이 직접 없으면 소상공인 유저에게 보내지 않는다.
+        if "수출" in title and not any(w in title for w in ["소상공인", "소공인"]):
+            return False
             
         sosang_keywords = [
             "소상공인", "소공인", "자영업", "골목", "상점", "전통시장", "점포", "착한가격", "온라인 판로",
@@ -982,6 +985,9 @@ def is_valid_real_notice(title):
         "멘토기관모집", "공동참여기관모집", "총괄주관연구개발기관"
     ]
     if any(bad in clean_t for bad in bad_keywords):
+        return False
+    # 🆕 "OO 선정 공고"는 대부분 선정 결과 발표다. 단 "선정계획 공고"나 모집·신청·접수가 함께 적힌 제목은 신청 공고라 남긴다.
+    if "선정공고" in clean_t and not any(w in clean_t for w in ["모집", "신청", "접수", "공모"]):
         return False
         
     return True
