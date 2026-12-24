@@ -386,7 +386,7 @@ REGION_CLUSTER_MAP = {
 #    "[소담스퀘어 당산] ..." 이 경기·부산 사용자에게도 발송됨 — 둘 다 서울 사업). 이름만으로 소속 시/도가
 #    확실한 것만 등록한다. 새 사례가 나오면 여기에 추가.
 TITLE_REGION_HINTS = {
-    "캠퍼스타운": "서울", "당산": "서울", "마곡": "서울", "광운대": "서울", "시립대": "서울",
+    "캠퍼스타운": "서울", "당산": "서울", "신촌": "서울", "마곡": "서울", "광운대": "서울", "시립대": "서울",
     "판교": "경기", "송도": "인천",
 }
 
@@ -921,7 +921,7 @@ KST = datetime.timezone(datetime.timedelta(hours=9))
 
 # 제목 속 "~9.30", "~26.8.28", "(9.1.~9.20.)" 같은 마감일 표기. 뒤에 숫자/배/%가 붙는
 # "~2.5배" 같은 건 날짜가 아니므로 제외한다.
-_TITLE_DEADLINE_RE = re.compile(r"~\s*(?:(\d{2,4})\s*\.\s*)?(\d{1,2})\s*\.\s*(\d{1,2})(?![\d%배])")
+_TITLE_DEADLINE_RE = re.compile(r"~\s*(?:(\d{2,4})\s*[./]\s*)?(\d{1,2})\s*[./]\s*(\d{1,2})(?![\d%배])")  # 🆕 "~10/23"처럼 / 표기도 인식
 _CLOSED_LINK_RE = re.compile(r"[?&]state=end(?:&|$)")
 
 def title_deadline_passed(title, today=None):
@@ -957,6 +957,12 @@ def is_expired_notice(title, link=""):
         return True
     if link and _CLOSED_LINK_RE.search(link):
         return True
+    # 🆕 제목에 적힌 연도가 모두 지난해 이전이면 묵은 공고(예: 2026년 12월에 "2025년도 입주기업모집").
+    #    단 1~2월에는 전년도 사업 추가모집이 아직 열려 있을 수 있어 3월부터만 적용한다.
+    today = datetime.datetime.now(KST).date()
+    years = [int(y) for y in re.findall(r"(?<!\d)(20\d{2})(?!\d)", t)]
+    if years and max(years) < today.year and today.month >= 3:
+        return True
     return title_deadline_passed(t)
 
 def is_valid_real_notice(title):
@@ -982,7 +988,10 @@ def is_valid_real_notice(title):
         # 🆕 기업이 아니라 '기관/업체'를 뽑는 공고(주관기관·수행기관 모집, 평가위원, 위탁운영사 등)
         "주관기관모집", "주관기관선정", "주관기관공모", "수행기관모집", "수행기관공모", "운영기관모집", "운영기관선정",
         "수행사업자모집", "위탁운영사", "평가위원", "운영사모집", "운영사선정",
-        "멘토기관모집", "공동참여기관모집", "총괄주관연구개발기관"
+        "멘토기관모집", "공동참여기관모집", "총괄주관연구개발기관",
+        # 🆕 기업 지원사업이 아닌 글(개인 주거/가정용, 업체·전문가 모집, 안내·설문). "전체" 업종 유저에게도 새지 않게 공통으로 거른다.
+        "주택태양광", "청년하우스", "주거지원", "회계법인모집", "전문가모집", "전문가Pool", "전문가pool",
+        "체험단", "용역공고", "정부포상", "설문조사", "대출금리", "사례집"
     ]
     if any(bad in clean_t for bad in bad_keywords):
         return False
